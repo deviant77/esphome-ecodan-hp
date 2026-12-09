@@ -48,14 +48,14 @@ api:
 #  adaptive: !include confs/auto-adaptive.yaml
 
 external_components:
-  - source: github://deviant77/esphome-ecodan-hp@main
+  - source: github://deviant77/esphome-ecodan-hp@custom
     components: [ ecodan, optimizer ]
     refresh: always
 
 packages:
   remote_package:
     url: https://github.com/deviant77/esphome-ecodan-hp/
-    ref: main
+    ref: custom
     refresh: always
     files: [ 
             confs/base.yaml,            # required
