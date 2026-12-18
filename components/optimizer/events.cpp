@@ -1,6 +1,5 @@
 #include "optimizer.h"
 
-using std::isnan;
 
 namespace esphome
 {
@@ -26,10 +25,9 @@ namespace esphome
             if (!this->is_dhw_active(status) && !post_dhw_window)
                 return;
 
-            if ((this->state_.status_short_cycle_lockout != nullptr && this->state_.status_short_cycle_lockout->state)
-                || (this->state_.auto_adaptive_control_enabled != nullptr && !this->state_.auto_adaptive_control_enabled->state)) {
+            // The lockout owns the setpoint while it holds.
+            if (this->state_.status_short_cycle_lockout != nullptr && this->state_.status_short_cycle_lockout->state)
                 return;
-            }
 
             if (status.should_guard_primary_feed_temp()) {
                 if (zone != OptimizerZone::SINGLE)
@@ -47,6 +45,16 @@ namespace esphome
                 if (zone != OptimizerZone::SINGLE) {
                     return;
                 }
+            }
+
+            // Guard switched off: hand back the setpoint the hot-water run borrowed.
+            if (!this->predictive_cycle_enabled()) {
+                const float saved = (zone == OptimizerZone::ZONE_2) ? this->dhw_old_z2_setpoint_
+                                                                    : this->dhw_old_z1_setpoint_;
+                if (!std::isnan(saved) && !status.DefrostActive)
+                    this->set_flow_temp(saved, zone);
+                this->clear_dhw_follow_state_(status, zone);
+                return;
             }
 
             if (this->is_cooling_mode(status, zone))
@@ -111,7 +119,7 @@ namespace esphome
                 {
                     // Trail only the DHW -> heating handover
                     float step_feed = this->step_limit_feed(zone);
-                    if (isnan(step_feed) || fabs(step_feed - current_flow_setpoint) < 1.0f)
+                    if (std::isnan(step_feed) || fabs(step_feed - current_flow_setpoint) < 1.0f)
                         return;   // no stop risk: leave the setpoint alone
 
                     float adjusted_target = step_feed - 0.5f;
@@ -131,7 +139,7 @@ namespace esphome
             }   
             else {
                 bool cooling_mode = is_cooling_mode(status, zone);
-                adjusted_flow = enforce_step_limit(status, this->step_limit_feed(zone), current_flow_setpoint, cooling_mode);
+                adjusted_flow = enforce_step_limit(status, zone, current_flow_setpoint, cooling_mode);
             }
     
             if (adjusted_flow != current_flow_setpoint)
@@ -223,8 +231,8 @@ namespace esphome
 
             // restore saved setpoint if it was set, only for non - AA and predictive cycle prevention on
             const bool stand_alone_predictive = !this->aa_enabled() && this->predictive_cycle_enabled();
-            const bool boosted_z1 = !isnan(this->predictive_boost_base_z1_setpoint_);
-            const bool boosted_z2 = status.has_2zones() && !isnan(this->predictive_boost_base_z2_setpoint_);
+            const bool boosted_z1 = !std::isnan(this->predictive_boost_base_z1_setpoint_);
+            const bool boosted_z2 = status.has_2zones() && !std::isnan(this->predictive_boost_base_z2_setpoint_);
             if (!status.DefrostActive && stand_alone_predictive && (boosted_z1 || boosted_z2))
             {
                 if (boosted_z1)
@@ -300,6 +308,25 @@ namespace esphome
 
                 ESP_LOGD(OPTIMIZER_TAG, "DHW/Legionella from mode %d. Saved restore setpoints: Z1=%.1f, Z2=%.1f",
                     previous_mode, this->dhw_old_z1_setpoint_, this->dhw_old_z2_setpoint_);
+            }
+
+            // DHW ended without a heating demand: restore setpoints
+            bool leaving_dhw_idle = (previous_mode == dhw_mode || previous_mode == legionella_mode)
+                                 && (new_mode != dhw_mode && new_mode != legionella_mode)
+                                 && new_mode != heating_mode && !status.DefrostActive;
+            if (leaving_dhw_idle) {
+                if (!std::isnan(this->dhw_old_z1_setpoint_)) {
+                    ESP_LOGD(OPTIMIZER_TAG, "Post-DHW: No demand after DHW. Restoring original setpoint Z1: %.1f.", this->dhw_old_z1_setpoint_);
+                    this->set_flow_temp(this->dhw_old_z1_setpoint_, OptimizerZone::ZONE_1);
+                }
+                if (status.has_2zones() && !std::isnan(this->dhw_old_z2_setpoint_)) {
+                    ESP_LOGD(OPTIMIZER_TAG, "Post-DHW: No demand after DHW. Restoring original setpoint Z2: %.1f.", this->dhw_old_z2_setpoint_);
+                    this->set_flow_temp(this->dhw_old_z2_setpoint_, OptimizerZone::ZONE_2);
+                }
+                // Both saved values and the window are spent, whoever ends the day.
+                this->dhw_old_z1_setpoint_ = NAN;
+                this->dhw_old_z2_setpoint_ = NAN;
+                this->dhw_post_run_expiration_ = 0;
             }
 
             // Armed on DHW -> heating transition to allow a window of 5m without clamping

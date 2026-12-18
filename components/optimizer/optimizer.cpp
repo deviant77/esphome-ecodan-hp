@@ -1,13 +1,16 @@
 #include "optimizer.h"
 #include "esphome/core/preferences.h"
 
-using std::isnan;
 
 namespace esphome
 {
     namespace optimizer
     {
         using namespace esphome::ecodan;
+
+        static float previous_or(float previous, float none) {
+            return std::isnan(previous) ? none : previous;
+        }
 
         Optimizer::Optimizer(OptimizerState state) : state_(state) {
 
@@ -47,7 +50,8 @@ namespace esphome
             if (this->state_.operation_mode != nullptr) {
                 this->state_.operation_mode->add_on_state_callback([this, update_if_changed](float x) {
                     update_if_changed(this->last_operation_mode_, x, [this](float new_v, float old_v) {
-                        this->on_operation_mode_change(static_cast<uint8_t>(new_v), static_cast<uint8_t>(old_v));
+                        this->on_operation_mode_change(static_cast<uint8_t>(new_v),
+                            static_cast<uint8_t>(previous_or(old_v, (float) Status::OperationMode::UNAVAILABLE)));
                     });
                 });
             }
@@ -55,7 +59,7 @@ namespace esphome
             if (this->state_.status_compressor != nullptr) {
                 this->state_.status_compressor->add_on_state_callback([this, update_if_changed](float x) {
                     update_if_changed(this->last_compressor_status_, x, [this](float new_v, float old_v) {
-                        this->on_compressor_state_change(static_cast<bool>(new_v), static_cast<bool>(old_v));
+                        this->on_compressor_state_change(static_cast<bool>(new_v), static_cast<bool>(previous_or(old_v, 0.0f)));
                     });
                 });
             }
@@ -63,7 +67,7 @@ namespace esphome
             if (this->state_.status_defrost != nullptr) {
                 this->state_.status_defrost->add_on_state_callback([this, update_if_changed](float x) {
                     update_if_changed(this->last_defrost_status_, x, [this](float new_v, float old_v) {
-                        this->on_defrost_state_change(static_cast<bool>(new_v), static_cast<bool>(old_v));
+                        this->on_defrost_state_change(static_cast<bool>(new_v), static_cast<bool>(previous_or(old_v, 0.0f)));
                     });
                 });
             }

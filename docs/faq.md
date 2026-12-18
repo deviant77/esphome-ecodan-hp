@@ -49,3 +49,37 @@ Asgard users can navigate to `http://esp_ip/dashboard` and click on the Logs tab
 DHW is prohibited by one of the following:
 * Hour schedules in MRC/Melcloud
 * Server Control is active and DHW prohibited is enabled
+
+## 6. Help, my compilation fails!
+
+Use the pre-built releases. Compiling yourself means you're on the bleeding edge—if it bleeds, you stop the bleeding. I only test and support the pre-built binaries, so toolchain and build errors are yours to debug.
+
+If you can reproduce the issue on a pre-built release, open a discussion and attach the logs.
+
+## 7. I have a question about my installation
+
+My support covers the software, not your heat pump setup itself. Questions about wiring (except Asgard), refrigerant, or general heat pump behavior are best answered by your service manual, your installer, or community forums (and chatbots can help with quick lookups).
+
+Suspect a bug or unexpected behavior caused by this firmware? Open a discussion with your logs attached (see #4), and I'll be happy to investigate.
+
+## 8. I see scary log messages!
+
+Logs are written for me as the developer. You are welcome to read and monitor them, but I don't provide line-by-line explanations of what every log message means.
+
+## 9. Buffer Tanks: Why does the flow temperature rise automatically (AA/Odin), and how do I balance primary vs. secondary?
+
+Short cycling happens when the heat pump delivers more thermal power (kW) into the buffer than the secondary distribution side (underfloor heating, radiators, fan coils) can absorb. Every heatpump as a minimal output kW given a flow temp and ambient temp. Larger units generally have a higher minimal output.
+
+* **What happens when secondary absorption is too low:** The buffer fills up with warm water faster than the heating circuits remove it. Return/buffer temperatures rise quickly, causing the heat pump to hit its target early, stop, and restart shortly after—increasing compressor wear, hurting COP, and wasting energy.
+* **Why Asgard raises the flow temperature:** Asgard includes a guard that steps up the target flow temperature when it detects the buffer filling up without enough heat extraction, continuing up to your configured maximum flow temperature or until the buffer is saturated. A longer run at a  higher flow temperature is much healthier for the compressor and overall performance than continuous short cycling.
+* **The real solution—balance primary and secondary:** Treat the flow temperature increase as a safeguard, not a permanent fix. Balance the system so that primary heat output is less than or equal to secondary heat absorption:
+  * `Primary output (kW) <= Secondary absorption (kW)`
+  * Reference thermal power relation: `Power (kW) = flow rate / 60 * (feed temp - return temp) * 4.18` (with flow rate in L/min and temperatures in °C).
+
+**How to balance:**
+* **Increase secondary heat absorption:**
+  * Increase secondary pump speed so more heat is drawn out of the buffer.
+  * Open more (or all) heating zones/circuits so flow is not choked by closed zone valves or room thermostats.
+* **Reduce primary heat output:**
+  * Tune primary flow rate (via pumpspeed) and $\Delta T$ (via flow temp)
+  * Always keep the minimal output kW of your unit in mind when tuning, don't go below it

@@ -65,6 +65,15 @@ namespace ecodan
 
     void EcodanHeatpump::handle_get_response(Message& res)
     {
+        // A slave request we forwarded is answered by this same response: retire
+        // its slot, otherwise it keeps re-asking a question already answered.
+        if (!cmdQueue.empty()) {
+            auto& head = cmdQueue.front();
+            if (head.last_sent_time != 0 && head.message.type() != MsgType::SET_CMD &&
+                head.message.payload_type<uint8_t>() == res.payload_type<uint8_t>())
+                cmdQueue.pop_front();
+        }
+
         switch (res.payload_type<GetType>())
         {
         case GetType::SERVICE_REQUEST_CODE:
@@ -184,6 +193,8 @@ namespace ecodan
         case GetType::DHW_STATE:
             // 6 = heat source , 0x0 = heatpump, 0x1 = screw in heater, 0x2 = electric heater..
             status.HeatSource = res[6];
+            // Byte 5 is the limit the FTC really sends outdoors, so it also shows its own overrides.
+            status.CapacityLimitActiveIndex = res[5];
             // 0 = normal, 1 = hp phase, 2 = heater phase
             //status.DhwStage = res[7];
             publish_state("heat_source", static_cast<float>(status.HeatSource));
@@ -203,8 +214,9 @@ namespace ecodan
             status.Zone2FlowTemperatureSetPoint = res.get_float16(7);
             status.LegionellaPreventionSetPoint = res.get_float16(9);
             status.DhwTemperatureDrop = res.get_float8_v2(11);
-            status.MaximumFlowTemperature = res.get_float8_v2(12);
-            status.MinimumFlowTemperature = res.get_float8_v2(13);
+
+            status.MaximumFlowTemperature = res[12] >= 40 ? res.get_float8_v2(12) : NAN;
+            status.MinimumFlowTemperature = res[13] >= 40 ? res.get_float8_v2(13) : NAN;
 
             publish_state("z1_room_temp_target", status.Zone1SetTemperature);
             publish_state("z2_room_temp_target", status.Zone2SetTemperature);
@@ -396,8 +408,8 @@ namespace ecodan
         {   
             status.WaterPump4Active = res[1] != 0;
             publish_state("status_water_pump_4", status.WaterPump4Active);
-            // byte 8 - Z1  Mixing valve step
-            status.MixingValveStep = res[8];   
+            // byte 8 - Z1  Mixing valve step (the heat pump's own valve is 0x0A byte 10)
+            status.MixingValveStepZ1 = res[8];   
             publish_state("mixing_valve_step_z1", static_cast<float>(status.MixingValveStepZ1));
             //ESP_LOGI(TAG, res.debug_dump_packet().c_str());
         }
@@ -558,8 +570,9 @@ namespace ecodan
     void EcodanHeatpump::handle_set_response(Message& res)
     {
         //ESP_LOGW(TAG, res.debug_dump_packet().c_str());
-        if (!cmdQueue.empty())
-            cmdQueue.pop();
+        // A late or duplicate SET ack must not retire a waiting GET (#499).
+        if (!cmdQueue.empty() && cmdQueue.front().message.type() == MsgType::SET_CMD)
+            cmdQueue.pop_front();
 
         if (res.type() != MsgType::SET_RES)
         {

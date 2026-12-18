@@ -21,7 +21,7 @@ namespace ecodan
         bool In5ThermostatRequest;
         bool In6ThermostatRequest;
         uint8_t OutputPower;
-        float ComputedOutputPower;
+        float ComputedOutputPower{0};
         uint8_t Controller;
 
         float Zone1SetTemperature{NAN};
@@ -32,8 +32,9 @@ namespace ecodan
         float Zone2RoomTemperature{NAN};
         float LegionellaPreventionSetPoint;
         float DhwTemperatureDrop;
-        uint8_t MaximumFlowTemperature;
-        uint8_t MinimumFlowTemperature;
+
+        float MaximumFlowTemperature = NAN;
+        float MinimumFlowTemperature = NAN;
         float OutsideTemperature{NAN};
         float HpFeedTemperature{NAN};
         float HpReturnTemperature{NAN};
@@ -176,14 +177,17 @@ namespace ecodan
 
         // Efficiency
         uint8_t CompressorFrequency {0};
+        // Capacity limit the FTC sends outdoors (GET 0x05 byte 5): 0 = 100 %, 1..9 = 10..90 %, 10 = 0 %.
+        uint8_t CapacityLimitActiveIndex {0};
         //uint8_t CompressorOperatingLevel {0};
         bool CompressorOn = false;
-        float EnergyConsumedHeating;
-        float EnergyConsumedCooling;
-        float EnergyDeliveredHeating;
-        float EnergyDeliveredCooling;
-        float EnergyConsumedDhw;
-        float EnergyDeliveredDhw;
+
+        float EnergyConsumedHeating{0};
+        float EnergyConsumedCooling{0};
+        float EnergyDeliveredHeating{0};
+        float EnergyDeliveredCooling{0};
+        float EnergyConsumedDhw{0};
+        float EnergyDeliveredDhw{0};
         float EnergyConsumedIncreasing{0};
 
         // Service codes
@@ -317,6 +321,13 @@ namespace ecodan
             return DhwTemperature;
         }
 
+        //  FTC | mixing tank | mixing valve | THW10   | live zone feed  | step feed
+        //  ----+-------------+--------------+---------+-----------------+------------
+        //  5   | on          | on           | absent  | THW6 (1m from 1)| primary
+        //  7   | on          | off          | present | THW6 after tank | primary
+        //  6   | on          | off          | absent  | THW6 after tank | zone feed
+        //  6   | on          | on           | absent  | THW6, pump on   | zone feed
+
         bool should_guard_primary_feed_temp() const {
             // mixing valve present? -> step on primary feed
             if (has_mixing_valve())
@@ -431,6 +442,16 @@ namespace ecodan
             }
 
             return true;
+        }
+
+        // Idle for this zone: the byte does not name it and its own pump stands still.
+        bool zone_is_idle(Zone zone) const {
+            if (!has_2zones())
+                return false;
+
+            auto mz_names_zone = zone == Zone::ZONE_1 ? (MultiZoneStatus == 1 || MultiZoneStatus == 2)
+                                                      : (MultiZoneStatus == 1 || MultiZoneStatus == 3);
+            return !mz_names_zone && !zone_pump_running(zone);
         }
 
         bool zone_pump_running(Zone zone) const {

@@ -26,12 +26,21 @@ bool write_circular(const char* path, size_t offset, size_t max_records,
 bool init_circular_file(const char* path, uint16_t record_size, uint32_t target_max,
                         size_t& max_out, size_t& head_out, size_t& count_out);
 
-// Grow a v1 minute ring to the compile-time target without losing records;
-// on every failure the old ring is left in place.
+// Grow any minute ring smaller than the compile-time target without losing records, resuming
+// an interrupted attempt first; on every failure the old ring is left in place.
 int migrate_v1_to_v2(const char* path, uint16_t record_size, uint32_t target_max);
 
 void repair_head(const char* path, size_t max_records,
                  size_t& head, size_t& count);
+// Re-anchor a day ring's head and count on the records that carry a day.
+void repair_daily_ring(const char* path, size_t max_records,
+                       size_t& head, size_t& count);
+
+// Stamp an export container as an Asgard minute dump (see MINUTE_DUMP_TAG).
+void tag_minute_dump(CircularFileHeader& hdr);
+
+// True for a stamped, well-formed Asgard minute container.
+bool minute_dump_header_ok(const CircularFileHeader& hdr);
 
 } // namespace lfs_helper
 } // namespace asgard_dashboard

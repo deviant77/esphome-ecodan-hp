@@ -73,6 +73,7 @@ void EcodanDashboard::setup() {
   if (this->lfs_mounted_) {
     // ── LFS task (history persistence) ────────────────────────────────────
     this->lfs_trigger_ = xSemaphoreCreateBinary();
+    this->minute_import_done_ = xSemaphoreCreateBinary();
     xTaskCreatePinnedToCore(
       EcodanDashboard::lfs_task_,
       "lfs_hist",
@@ -101,6 +102,12 @@ void EcodanDashboard::loop() {
   if (now - last_snapshot_time_ >= 1000 || last_snapshot_time_ == 0) {
     last_snapshot_time_ = now;
     update_snapshot_();
+  }
+  // The FTC keeps a limit until it reboots, so an active one is refreshed like a keep-alive.
+  if (this->ecodan_ != nullptr && this->ecodan_->get_capacity_limit() < 100 &&
+      now - last_capacity_send_ >= 60000) {
+    last_capacity_send_ = now;
+    this->ecodan_->set_capacity_limit(this->ecodan_->get_capacity_limit());
   }
 
   // A hand-closed contact from /vt-test is a continuous heat demand: release it
@@ -155,6 +162,7 @@ bool EcodanDashboard::canHandle(AsyncWebServerRequest *request) const {
           url == "/dashboard/state" || url == "/dashboard/set" ||
           url == "/dashboard/history" || url == "/dashboard/daily" ||
           url == "/dashboard/odin" ||
+          url == "/dashboard/export/minutes" || url == "/dashboard/import/minutes" ||
           url == "/js/chart.js" || url == "/js/hammer.js" || url == "/js/zoom.js");
 }
 
@@ -171,6 +179,8 @@ void EcodanDashboard::handleRequest(AsyncWebServerRequest *request) {
   else if (url == "/dashboard/set")                     handle_set_(request);
   else if (url == "/dashboard/history")                 handle_history_request_(request);
   else if (url == "/dashboard/daily")                 handle_daily_request_(request);
+  else if (url == "/dashboard/export/minutes")        handle_export_minutes_(request);
+  else if (url == "/dashboard/import/minutes")        handle_import_minutes_(request);
   else if (url == "/js/chart.js" || url == "/js/hammer.js" || url == "/js/zoom.js") {
     handle_js_(request);
   }
@@ -256,6 +266,13 @@ void EcodanDashboard::handle_js_(AsyncWebServerRequest *request) {
 
 void EcodanDashboard::handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index,
                                   size_t total) {
+  // A restore body is the raw archive, streamed into LFS, not a settings payload.
+  char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
+  if (request->url_to(url_buf) == "/dashboard/import/minutes") {
+    this->feed_minute_import_(data, len, index);
+    return;
+  }
+
   if (index == 0) {
     this->post_body_.clear();
     this->post_body_oversized_ = total > 1024;
@@ -383,6 +400,17 @@ void EcodanDashboard::dispatch_set_(const std::string &key, const std::string &s
       if (reboot_button_ != nullptr) reboot_button_->press();
       return;
   }
+  // Compressor capacity limit: 0 = stop, 10..100 in 10 % steps; any other value floors to a step.
+  if (key == "capacity_limit") {
+      if (ecodan_ == nullptr) return;
+      int pct = (int) fval;
+      if (pct <= 0) pct = 0;
+      else if (pct < 10) pct = 10;
+      else { if (pct > 100) pct = 100; pct = (pct / 10) * 10; }
+      ecodan_->set_capacity_limit((uint8_t) pct);
+      ESP_LOGI(TAG, "Compressor capacity limit set to %d %% from the dashboard", pct);
+      return;
+  }
 
   auto doSwitch = [&](switch_::Switch *sw) {
     if (!sw) { ESP_LOGW(TAG, "Switch not configured: key=%s", key.c_str()); return; }
@@ -395,6 +423,7 @@ void EcodanDashboard::dispatch_set_(const std::string &key, const std::string &s
   if (key == "ow_enable")                     { doSwitch(sw_ow_enable_);     return; }
   if (key == "power_mode")                    { doSwitch(sw_power_mode_);    return; }
   if (key == "service_codes_enabled")           { doSwitch(sw_service_codes_enabled_); return; }
+  if (key == "uart_debug_enabled")              { doSwitch(sw_uart_debug_enabled_); return; }
   if (key == "holiday_mode")                    { doSwitch(sw_holiday_mode_);        return; }
   if (key == "legionella_enabled")                { doSwitch(sw_legionella_dhw_automation_); return; }
   if (key == "oil_return_enabled")                { doSwitch(sw_oil_return_enabled_); return; }
@@ -652,6 +681,19 @@ void EcodanDashboard::update_snapshot_() {
   // Populate Floats
   current_snapshot_.hp_feed_temp = get_f(hp_feed_temp_);
   current_snapshot_.hp_return_temp = get_f(hp_return_temp_);
+  if (ecodan_ != nullptr) {
+    auto &st = ecodan_->get_status();
+    current_snapshot_.z1_feed_temp = st.z1_feed_temperature();
+    current_snapshot_.z1_return_temp = st.z1_return_temperature();
+    current_snapshot_.z2_feed_temp = st.z2_feed_temperature();
+    current_snapshot_.z2_return_temp = st.z2_return_temperature();
+    current_snapshot_.mixing_tank_temp = st.has_mixing_tank() ? st.MixingTankTemperature : NAN;
+    current_snapshot_.capacity_limit_requested = ecodan_->get_capacity_limit();
+    const uint8_t cap_idx = st.CapacityLimitActiveIndex;
+    current_snapshot_.capacity_limit_active = cap_idx == 0 ? 100 : (cap_idx >= 10 ? 0 : cap_idx * 10);
+    current_snapshot_.capacity_limit_override =
+        current_snapshot_.capacity_limit_active != current_snapshot_.capacity_limit_requested;
+  }
   current_snapshot_.outside_temp = get_f(outside_temp_);
   current_snapshot_.liquid_pipe_temp = get_f(liquid_pipe_temp_);
   current_snapshot_.condensing_temp = get_f(condensing_temp_);
@@ -673,6 +715,7 @@ void EcodanDashboard::update_snapshot_() {
   current_snapshot_.sel_lockout_strategy = get_sel(lockout_strategy_);
   current_snapshot_.sw_power_mode = get_sw(sw_power_mode_);
   current_snapshot_.sw_service_codes_enabled = get_sw(sw_service_codes_enabled_);
+  current_snapshot_.sw_uart_debug_enabled = get_sw(sw_uart_debug_enabled_);
   current_snapshot_.sw_holiday_mode = get_sw(sw_holiday_mode_);
   current_snapshot_.sw_legionella_enable = get_sw(sw_legionella_dhw_automation_);
   current_snapshot_.sw_oil_return_enabled = get_sw(sw_oil_return_enabled_);
@@ -922,6 +965,11 @@ void EcodanDashboard::handle_state_(AsyncWebServerRequest *request) {
 
   p_f("hp_feed_temp",                  snap.hp_feed_temp);
   p_f("hp_return_temp",                snap.hp_return_temp);
+  p_f("z1_feed_temp",                  snap.z1_feed_temp);
+  p_f("z1_return_temp",                snap.z1_return_temp);
+  p_f("z2_feed_temp",                  snap.z2_feed_temp);
+  p_f("z2_return_temp",                snap.z2_return_temp);
+  p_f("mixing_tank_temp",              snap.mixing_tank_temp);
   p_f("outside_temp",                  snap.outside_temp);
   p_f("liquid_pipe_temp",              snap.liquid_pipe_temp);
   p_f("condensing_temp",               snap.condensing_temp);
@@ -998,6 +1046,7 @@ void EcodanDashboard::handle_state_(AsyncWebServerRequest *request) {
   p_b("ow_enable",                   snap.sw_ow_enable);
   p_b("power_mode", snap.sw_power_mode);
   p_b("service_codes_enabled", snap.sw_service_codes_enabled);
+  p_b("uart_debug_enabled", snap.sw_uart_debug_enabled);
   p_b("holiday_mode",          snap.sw_holiday_mode);
   p_b("legionella_enabled", snap.sw_legionella_enable);
 
@@ -1043,6 +1092,9 @@ void EcodanDashboard::handle_state_(AsyncWebServerRequest *request) {
   p_n("oil_return_flow_delta_k", snap.num_oil_return_flow_delta_k.val);
   p_lim("oil_return_flow_delta_k_lim", snap.num_oil_return_flow_delta_k);
   p_f("oil_return_low_speed_hours", snap.oil_return_low_speed_hours);
+  p_n("capacity_limit_requested", snap.capacity_limit_requested);
+  p_n("capacity_limit_active",    snap.capacity_limit_active);
+  p_b("capacity_limit_override",  snap.capacity_limit_override);
 
   if (!flush()) { httpd_resp_send_chunk(req, nullptr, 0); return; }
 
@@ -1127,6 +1179,21 @@ void EcodanDashboard::handle_state_(AsyncWebServerRequest *request) {
   p_n("vt_input_z1", snap.vt_input_z1);   p_n("vt_input_z2", snap.vt_input_z2);
   p_n("vt_left_z1", snap.vt_left_z1);     p_n("vt_left_z2", snap.vt_left_z2);
 
+  // Storage diagnosis, so a report says what is wrong instead of "not mounted".
+  {
+    int wl = snprintf(buf.data() + off, space_left(),
+                      "\"fw_built\":\"%s\",\"lfs_mounted\":%s,\"lfs_reason\":\"%s\",\"flash\":\"%lu MB\",\"flash_chip\":\"%lu MB\",",
+                      __DATE__ " " __TIME__, this->lfs_mounted_ ? "true" : "false", this->lfs_reason_,
+                      (unsigned long)(this->lfs_flash_size_ >> 20), (unsigned long)(this->lfs_flash_chip_ >> 20));
+    safe_add_offset(wl);
+    int wp = snprintf(buf.data() + off, space_left(),
+                      "\"lfs_row\":\"0x%lx + %lu KB\",\"lfs_used\":\"%s0x%lx + %lu KB\",",
+                      (unsigned long)this->lfs_row_addr_, (unsigned long)(this->lfs_row_size_ / 1024),
+                      this->lfs_reserved_ ? "reserved " : "",
+                      (unsigned long)this->lfs_used_addr_, (unsigned long)(this->lfs_used_size_ / 1024));
+    safe_add_offset(wp);
+  }
+
   int w6 = snprintf(buf.data() + off, space_left(), "\"local_ip\":\"%s\",\"_uptime_ms\":%lu}", snap.local_ip, (unsigned long)millis());
   safe_add_offset(w6);
   
@@ -1174,6 +1241,15 @@ void EcodanDashboard::record_history_() {
   rec.condensing  = pack_temp_(get_sensor(condensing_temp_));
   rec.dhw         = pack_temp_(get_sensor(dhw_temp_));
   memset(rec.reserved, 0, sizeof(rec.reserved));
+  // The zones' own emitter water, same accessors the optimizer guards on.
+  if (ecodan_ != nullptr) {
+    auto &st = ecodan_->get_status();
+    rec.z1_feed   = pack_temp_(st.z1_feed_temperature());
+    rec.z1_return = pack_temp_(st.z1_return_temperature());
+    rec.z2_feed   = pack_temp_(st.z2_feed_temperature());
+    rec.z2_return = pack_temp_(st.z2_return_temperature());
+    rec.mix_tank  = pack_temp_(st.has_mixing_tank() ? st.MixingTankTemperature : NAN);
+  }
   
   bool is_running = bin_state_(status_compressor_) || (get_sensor(compressor_frequency_) > 0.0f);
   bool is_thermal_active = false;
@@ -1228,6 +1304,7 @@ void EcodanDashboard::record_history_() {
           flush_write_pos = (history_head_ + history_max_ - LFS_FLUSH_COUNT) % history_max_;
           memcpy(lfs_flush_snap_, lfs_write_buf_, LFS_FLUSH_COUNT * sizeof(MinuteRecord));
           lfs_flush_snap_count_ = LFS_FLUSH_COUNT;
+          lfs_flush_gen_++;  // the flush task only clears the snapshot it wrote
           lfs_flush_write_pos_  = flush_write_pos;
           lfs_write_buf_count_  = 0;
           do_flush = true;
@@ -1283,6 +1360,12 @@ void EcodanDashboard::handle_history_request_(AsyncWebServerRequest *request) {
 }
 
 void EcodanDashboard::send_minute_history_(httpd_req_t *req, uint32_t from_ts, uint32_t to_ts) {
+    if (this->lfs_resizing_) {   // the file the geometry points into is being rewritten
+        httpd_resp_send_chunk(req, "[]", 2);
+        httpd_resp_send_chunk(req, nullptr, 0);
+        return;
+    }
+
     size_t current_count, current_head;
     if (history_mutex_ == NULL || xSemaphoreTake(history_mutex_, pdMS_TO_TICKS(200)) != pdTRUE) {
         httpd_resp_send_chunk(req, "[]", 2);
@@ -1359,7 +1442,7 @@ void EcodanDashboard::send_minute_history_(httpd_req_t *req, uint32_t from_ts, u
 
     bool first = true;
     auto send_record = [&](const MinuteRecord &rec) -> bool {
-        if (out_len + 170 >= OUT_BUF_SIZE) {
+        if (out_len + 220 >= OUT_BUF_SIZE) {
             if (!flush_out()) return false;
         }
 
@@ -1367,11 +1450,12 @@ void EcodanDashboard::send_minute_history_(httpd_req_t *req, uint32_t from_ts, u
         first = false;
 
         int len = snprintf(out_buf.get() + out_len, OUT_BUF_SIZE - out_len,
-            "[%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%d,%d,%d,%d,%d,%d]",
+            "[%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d]",
             rec.timestamp, rec.hp_feed, rec.hp_return,
             rec.z1_sp, rec.z2_sp, rec.z1_curr, rec.z2_curr,
             rec.z1_flow, rec.z2_flow, rec.freq, rec.flags,
-            rec.cons, rec.prod, rec.outside, rec.liquid_pipe, rec.condensing, rec.dhw);
+            rec.cons, rec.prod, rec.outside, rec.liquid_pipe, rec.condensing, rec.dhw,
+            rec.z1_feed, rec.z1_return, rec.z2_feed, rec.z2_return, rec.mix_tank);
         
         out_len += len;
         return true;
@@ -1420,6 +1504,220 @@ void EcodanDashboard::send_minute_history_(httpd_req_t *req, uint32_t from_ts, u
     httpd_resp_send_chunk(req, nullptr, 0);
 }
 
+// ── Minute archive: dump and restore ────────────────────────────────────────
+// GET exports every record oldest first; POST takes that same file back.
+
+// JSON error with a status the dashboard's fetch() can branch on.
+static void send_error_json_(httpd_req_t *req, const char *status, const char *why) {
+  char body[128];
+  snprintf(body, sizeof(body), "{\"error\":\"%s\"}", why);
+  httpd_resp_set_status(req, status);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Connection", "close");
+  httpd_resp_send(req, body, strlen(body));
+}
+
+void EcodanDashboard::handle_export_minutes_(AsyncWebServerRequest *request) {
+  httpd_req_t *req = *request;
+
+  if (!this->lfs_mounted_) {
+    send_error_json_(req, "503 Service Unavailable", this->lfs_reason_);
+    return;
+  }
+  if (this->lfs_resizing_) {
+    send_error_json_(req, "503 Service Unavailable", "the minute ring is being resized");
+    return;
+  }
+
+  size_t head = 0, count = 0, max = 0;
+  size_t flushing = 0, buffered = 0;
+  if (history_mutex_ == NULL || xSemaphoreTake(history_mutex_, pdMS_TO_TICKS(200)) != pdTRUE) {
+    send_error_json_(req, "503 Service Unavailable", "busy");
+    return;
+  }
+  head = history_head_; count = history_count_; max = history_max_;
+  flushing = lfs_flush_snap_count_;
+  if (flushing > 0) memcpy(http_fs_snap_, lfs_flush_snap_, flushing * sizeof(MinuteRecord));
+  buffered = lfs_write_buf_count_;
+  if (buffered > 0) memcpy(http_wb_snap_, lfs_write_buf_, buffered * sizeof(MinuteRecord));
+  xSemaphoreGive(history_mutex_);
+
+  // history_count_ are records still in RAM whose file slots are stale: read the file, then RAM.
+  const size_t on_file = (count >= flushing + buffered) ? count - flushing - buffered : 0;
+  const size_t total   = on_file + flushing + buffered;
+  if (total == 0) {
+    send_error_json_(req, "404 Not Found", "no archive");
+    return;
+  }
+  if (max == 0) {
+    send_error_json_(req, "503 Service Unavailable", "minute ring is not initialised");
+    return;
+  }
+
+  constexpr size_t BATCH = 16;  // 16 * 64 B = 1 KB, as the history endpoint
+  // Heap, not stack: the httpd task stack is too small for a 1 KB array.
+  auto batch_mem = std::unique_ptr<MinuteRecord[]>(new (std::nothrow) MinuteRecord[BATCH]);
+  if (batch_mem == nullptr) {
+    send_error_json_(req, "500 Internal Server Error", "out of memory");
+    return;
+  }
+  MinuteRecord *batch = batch_mem.get();
+  FILE *f = fopen(LFS_MINUTES_PATH, "rb");
+  if (f == nullptr && on_file > 0) {
+    send_error_json_(req, "500 Internal Server Error", "archive unreadable");
+    return;
+  }
+
+  httpd_resp_set_status(req, "200 OK");
+  httpd_resp_set_type(req, "application/octet-stream");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  // The array must outlive this call: the value is only read at the first send.
+  char disp[80];
+  time_t now = this->timestamp();
+  if (now == (time_t) -1) now = time(nullptr);
+  struct tm dt{};
+  localtime_r(&now, &dt);
+  strftime(disp, sizeof(disp), "attachment; filename=\"asgard_minutes_%Y%m%d-%H%M%S.bin\"", &dt);
+  httpd_resp_set_hdr(req, "Content-Disposition", disp);
+  httpd_resp_set_hdr(req, "Connection", "close");
+
+  // head == count is the chronological layout; a restorer with less room keeps the newest.
+  CircularFileHeader hdr{};
+  hdr.magic       = HISTORY_MAGIC;
+  hdr.version     = HISTORY_VERSION;
+  hdr.record_size = sizeof(MinuteRecord);
+  hdr.max_records = (uint32_t) max;
+  hdr.head        = (uint32_t) total;
+  hdr.count       = (uint32_t) total;
+  lfs_helper::tag_minute_dump(hdr);
+
+  auto send_records = [&](const MinuteRecord *recs, size_t n) -> bool {
+    while (n > 0) {
+      const size_t chunk = std::min(n, BATCH);
+      if (httpd_resp_send_chunk(req, (const char *) recs, chunk * sizeof(MinuteRecord)) != ESP_OK)
+        return false;
+      recs += chunk;
+      n    -= chunk;
+      vTaskDelay(pdMS_TO_TICKS(2));  // a 30-day dump must not hold the socket
+    }
+    return true;
+  };
+
+  size_t sent = 0;
+  bool broken = httpd_resp_send_chunk(req, (const char *) &hdr, sizeof(hdr)) != ESP_OK;
+  if (!broken && on_file > 0) {
+    const size_t oldest = (count == max) ? head : (head + max - count) % max;
+    size_t pos = oldest, left = on_file;
+    while (left > 0) {
+      const size_t chunk = std::min(std::min(left, BATCH), max - pos);  // wrap at the end
+      if (fseek(f, (long) (LFS_DATA_OFFSET + pos * sizeof(MinuteRecord)), SEEK_SET) != 0 ||
+          fread(batch, sizeof(MinuteRecord), chunk, f) != chunk ||
+          !send_records(batch, chunk)) {
+        broken = true;
+        break;
+      }
+      pos = (pos + chunk) % max;
+      left -= chunk;
+      sent += chunk;
+    }
+  }
+  if (!broken && flushing > 0) broken = !send_records(http_fs_snap_, flushing);
+  if (!broken && buffered > 0) broken = !send_records(http_wb_snap_, buffered);
+  if (f != nullptr) fclose(f);
+  httpd_resp_send_chunk(req, nullptr, 0);  // terminates the body
+
+  if (broken) {
+    // The client went away; the restore refuses a truncated file.
+    ESP_LOGW(TAG, "export minutes: stream interrupted after %zu of %zu records", sent, total);
+    return;
+  }
+  ESP_LOGI(TAG, "export minutes: %zu records sent", total);
+}
+
+// Upper bound on lfs_task_ moving a staged archive (up to 2.7 MB) into the ring.
+static constexpr uint32_t MINUTE_IMPORT_TIMEOUT_MS = 180000;
+
+// POST /dashboard/import/minutes: closes the transfer, waits for the swap, reports the ring.
+void EcodanDashboard::handle_import_minutes_(AsyncWebServerRequest *request) {
+  httpd_req_t *req = *request;
+  MinuteImport &imp = this->minute_import_;
+
+  if (request->method() != HTTP_POST) {
+    send_error_json_(req, "405 Method Not Allowed", "use POST");
+    return;
+  }
+
+  if (!imp.active && !imp.failed) {
+    // Either no body at all, or a body that ended inside the container header.
+    send_error_json_(req, "400 Bad Request",
+                     imp.hdr_have > 0 ? "the file is shorter than its header" : "no upload received");
+    return;
+  }
+
+  if (imp.active) {
+    const bool flushed = flush_minute_batch_();  // the tail, under a full batch
+    if (imp.staging != nullptr) {
+      fclose(imp.staging);
+      imp.staging = nullptr;
+    }
+    if (!flushed) {
+      abort_minute_import_();
+      send_error_json_(req, "400 Bad Request", imp.fail_msg ? imp.fail_msg : "upload failed");
+      return;
+    }
+  }
+
+  if (imp.failed) {
+    const char *why = imp.fail_msg ? imp.fail_msg : "upload failed";
+    ESP_LOGW(TAG, "import minutes: %s", why);
+    abort_minute_import_();
+    send_error_json_(req, "400 Bad Request", why);
+    return;
+  }
+
+  if (imp.staged != imp.keep) {
+    ESP_LOGW(TAG, "import minutes: upload ended after %zu of %zu records", imp.staged, imp.keep);
+    abort_minute_import_();
+    send_error_json_(req, "400 Bad Request", "the upload ended early");
+    return;
+  }
+
+  if (this->lfs_trigger_ == NULL || this->minute_import_done_ == NULL) {
+    abort_minute_import_();
+    send_error_json_(req, "503 Service Unavailable", "history task is not running");
+    return;
+  }
+
+  // Drain a signal left by a swap that never reported back.
+  while (xSemaphoreTake(this->minute_import_done_, 0) == pdTRUE) {}
+
+  imp.apply_requested = true;
+  xSemaphoreGive(this->lfs_trigger_);
+  if (xSemaphoreTake(this->minute_import_done_, pdMS_TO_TICKS(MINUTE_IMPORT_TIMEOUT_MS)) != pdTRUE) {
+    // The swap may still be running, so nothing is cleaned up behind it.
+    ESP_LOGE(TAG, "import minutes: the restore did not report back within %lu s",
+             (unsigned long) (MINUTE_IMPORT_TIMEOUT_MS / 1000));
+    send_error_json_(req, "500 Internal Server Error", "the restore did not finish");
+    return;
+  }
+
+  if (!imp.apply_ok) {
+    const char *why = imp.apply_fail ? imp.apply_fail : "restore failed";
+    ESP_LOGW(TAG, "import minutes: %s", why);
+    send_error_json_(req, "500 Internal Server Error", why);
+    return;
+  }
+
+  char body[128];
+  snprintf(body, sizeof(body),
+           "{\"imported\":%u,\"source_count\":%u,\"dropped_oldest\":%u}",
+           (unsigned) imp.apply_written, (unsigned) imp.hdr.count, (unsigned) imp.skip);
+  httpd_resp_set_status(req, "200 OK");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Connection", "close");
+  httpd_resp_send(req, body, strlen(body));
+}
+
 
 void EcodanDashboard::capture_daily_perf_(time_t ts) {
   struct tm dt{};
@@ -1433,45 +1731,32 @@ void EcodanDashboard::capture_daily_perf_(time_t ts) {
   const float v[6] = { get(heating_consumed_), get(heating_produced_),
                        get(cooling_consumed_), get(cooling_produced_),
                        get(dhw_consumed_),     get(dhw_delivered_) };
-  bool any_valid = false;
-  for (float x : v) if (!std::isnan(x)) any_valid = true;
-  if (!any_valid) return;
+  DailyClose closing{};
+  if (!daily_perf_.observe(day_key, (uint32_t) ts, secs_today, v, &closing)) return;
 
-  auto value_or = [](float x) -> float { return std::isnan(x) ? 0.0f : std::max(x, 0.0f); };
-
-  if (last_perf_day_ < 0) {
-    last_perf_day_ = day_key;
-    for (int i = 0; i < 6; i++) perf_day_total_[i] = value_or(v[i]);
-    return;
-  }
-
-  if (perf_pending_) {
-    float tot_cand = 0.0f, tot_v = 0.0f;
-    for (int i = 0; i < 6; i++) { tot_cand += perf_cand_[i]; tot_v += value_or(v[i]); }
-    const bool dropped  = (tot_v + 0.05f < tot_cand);
-    const bool quiet    = (tot_cand < 0.2f && tot_v < 0.2f);
-    const bool too_late = (millis() - perf_pending_since_ > 6u * 3600u * 1000u);
-    if (!dropped && !quiet && !too_late) {
-      for (int i = 0; i < 6; i++)
-        if (!std::isnan(v[i])) perf_cand_[i] = std::max(perf_cand_[i], value_or(v[i]));
-      return;
-    }
-
+  {
     DailyPerfRecord rec{};
-    rec.day_ts = perf_pending_day_ts_;
-    memcpy(rec.values, perf_cand_, sizeof(rec.values));
+    rec.day_ts = closing.day_ts;
+    for (int i = 0; i < 6; i++) rec.values[i] = closing.values[i];
 
     bool wrote = false;
     if (history_mutex_ != NULL &&
         xSemaphoreTake(history_mutex_, pdMS_TO_TICKS(200)) == pdTRUE) {
-      const size_t pos = daily_head_ % daily_max_;
-      daily_head_ = (daily_head_ + 1) % daily_max_;
-      if (daily_count_ < daily_max_) daily_count_++;
+      // One record per date: a day measured again rewrites the slot it already owns instead of filing a second record.
+      const bool same_day = daily_slot_valid_ && closing.day_ts == daily_last_ts_;
+      const size_t pos = same_day ? daily_last_pos_ : daily_head_ % daily_max_;
+      if (!same_day) {
+        daily_head_ = (daily_head_ + 1) % daily_max_;
+        if (daily_count_ < daily_max_) daily_count_++;
+      }
       FILE *f = fopen(LFS_DAILY_PATH, "r+b");
       if (f != nullptr) {
         fseek(f, LFS_DATA_OFFSET + pos * sizeof(rec), SEEK_SET);
         wrote = (fwrite(&rec, sizeof(rec), 1, f) == 1);
         if (wrote) {
+          daily_slot_valid_ = true;
+          daily_last_pos_ = pos;
+          daily_last_ts_ = closing.day_ts;
           CircularFileHeader hdr{};
           fseek(f, 0, SEEK_SET);
           if (fread(&hdr, sizeof(hdr), 1, f) == 1) {
@@ -1485,29 +1770,14 @@ void EcodanDashboard::capture_daily_perf_(time_t ts) {
       }
       xSemaphoreGive(history_mutex_);
     }
-    ESP_LOGI(TAG, "daily perf %s (%s): h %.1f/%.1f c %.1f/%.1f dhw %.1f/%.1f kWh",
-             wrote ? "stored" : "LOST",
-             dropped ? "reset seen" : (quiet ? "quiet day" : "6h cap"),
+    struct tm day_tm{};
+    time_t day_t = (time_t) closing.day_ts;
+    localtime_r(&day_t, &day_tm);
+    ESP_LOGI(TAG, "daily perf %s %04d-%02d-%02d: h %.1f/%.1f c %.1f/%.1f dhw %.1f/%.1f kWh",
+             wrote ? "stored" : "LOST", 1900 + day_tm.tm_year, 1 + day_tm.tm_mon, day_tm.tm_mday,
              rec.values[0], rec.values[1], rec.values[2],
              rec.values[3], rec.values[4], rec.values[5]);
-
-    perf_pending_ = false;
-    last_perf_day_ = day_key;
-    for (int i = 0; i < 6; i++) perf_day_total_[i] = value_or(v[i]);
-    return;
   }
-
-  if (day_key == last_perf_day_) {
-    for (int i = 0; i < 6; i++)
-      if (!std::isnan(v[i])) perf_day_total_[i] = std::max(perf_day_total_[i], value_or(v[i]));
-    return;
-  }
-
-  for (int i = 0; i < 6; i++) perf_cand_[i] = value_or(perf_day_total_[i]);
-  perf_pending_day_ts_ = (uint32_t)(ts - secs_today - 86400);
-  perf_pending_since_ = millis();
-  perf_pending_ = true;
-  ESP_LOGI(TAG, "daily perf: date rolled over, watching for yesterday's final totals");
 }
 
 void EcodanDashboard::handle_daily_request_(AsyncWebServerRequest *request) {
