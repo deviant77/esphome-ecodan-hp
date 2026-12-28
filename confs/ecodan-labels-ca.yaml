@@ -51,6 +51,9 @@ substitutions:
   boiler_return_temp: Temp. retorn caldera
   status_booster: Escalfador de suport
   compressor_frequency: Freqüència del compressor
+  compressor_capacity_limit: Límit de capacitat del compressor
+  compressor_capacity_limit_active: Límit de capacitat del compressor actiu
+  compressor_capacity_limit_mismatch: Límit de capacitat del compressor discrepància
   status_compressor: Compressor
   controller_version_text: Versió del controlador
   controller_firmware_text: Firmware del controlador
@@ -133,6 +136,7 @@ substitutions:
   # short cycle translations
   status_short_cycle_lockout: "Cicle curt: bloqueig"
   minimum_compressor_on_time: "Cicle curt: temps mínim en marxa"
+  feed_step_limit_delta: "Control predictiu: Límits de pas"
   lockout_duration: "Cicle curt: durada del bloqueig (min)"
   lockout_strategy: "Cicle curt: estratègia de bloqueig"
   lockout_strategy_option_server_control: Control per servidor

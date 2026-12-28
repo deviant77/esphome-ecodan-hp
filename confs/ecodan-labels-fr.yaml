@@ -51,6 +51,9 @@ substitutions:
   boiler_return_temp: Temp retour ballon
   status_booster: Statut réchauffeur élec
   compressor_frequency: Freq Compresseur
+  compressor_capacity_limit: Limite de capacité du compresseur
+  compressor_capacity_limit_active: Limite de capacité du compresseur active
+  compressor_capacity_limit_mismatch: Limite de capacité du compresseur écart
   status_compressor: Compresseur
   controller_version_text: Version Controleur
   controller_firmware_text: Firmware Controleur
@@ -132,6 +135,7 @@ substitutions:
   sub_cool_temp: Température de sous-refroidissement
   status_short_cycle_lockout: 'Court-circuit: Verrouillage'
   minimum_compressor_on_time: 'Court-circuit: Durée minimale du compresseur'
+  feed_step_limit_delta: 'Contrôle prédictif : Limite de pas'
   cooling_smart_start_temp: 'Auto-Adaptatif: Temp. de Démarrage Intelligent Refroidissement'
   lockout_duration: 'Court-circuit: Durée du verrouillage (min)'
   lockout_strategy: 'Court-circuit: Stratégie de verrouillage'

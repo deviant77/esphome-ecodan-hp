@@ -52,6 +52,9 @@ substitutions:
   boiler_return_temp: Panna retur temperatur
   status_booster: Booster värmare
   compressor_frequency: Kompressor frekvens
+  compressor_capacity_limit: Kompressor kapacitetsgräns
+  compressor_capacity_limit_active: Kompressor kapacitetsgräns aktiv
+  compressor_capacity_limit_mismatch: Kompressor kapacitetsgräns avvikelse
   status_compressor: Kompressor
   controller_version_text: Styrenhet version
   controller_firmware_text: Styrenhet firmware
@@ -132,6 +135,7 @@ substitutions:
   fan_speed: Fläkthastighet
   status_short_cycle_lockout: 'Kort cykel: Låst'
   minimum_compressor_on_time: 'Kort cykel: Min drifttid'
+  feed_step_limit_delta: 'Prediktiv styrning: Stegbegränsning'
   lockout_duration: 'Kort cykel: Låstid (min)'
   lockout_strategy: 'Kort cykel: Låsstrategi'
   lockout_strategy_option_server_control: 'Serverkontroll'

@@ -25,6 +25,7 @@ namespace ecodan
     }
 
     void EcodanHeatpump::setup() {
+        load_capacity_limit_();
         heatpumpInitialized = initialize();
         this->last_proxy_activity_ = std::chrono::steady_clock::now();
 
@@ -166,6 +167,7 @@ namespace ecodan
             received_message.reset();
         }
         
+
         auto now = std::chrono::steady_clock::now();
         if (now - last_response > std::chrono::seconds(60*2))
         {

@@ -51,6 +51,9 @@ substitutions:
   boiler_return_temp: Temperatura powrotu kotła
   status_booster: Grzałka wspomagająca
   compressor_frequency: Częstotliwość sprężarki
+  compressor_capacity_limit: Limit mocy sprężarki
+  compressor_capacity_limit_active: Limit mocy sprężarki aktywny
+  compressor_capacity_limit_mismatch: Limit mocy sprężarki rozbieżność
   status_compressor: Sprężarka
   controller_version_text: Wersja sterownika
   controller_firmware_text: Oprogramowanie sterownika
@@ -131,6 +134,7 @@ substitutions:
   fan_speed: Prędkość wentylatora
   status_short_cycle_lockout: 'Krótki cykl: Zablokowane'
   minimum_compressor_on_time: 'Krótki cykl: Minimalny czas pracy'
+  feed_step_limit_delta: 'Sterowanie predykcyjne: Limit skoku'
   lockout_duration: 'Krótki cykl: Czas blokady (min)'
   lockout_strategy: 'Krótki cykl: Strategia blokady'
   lockout_strategy_option_server_control: 'Sterowanie serwerem'

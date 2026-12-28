@@ -51,6 +51,9 @@ substitutions:
   boiler_return_temp: Kattilan paluulämpötila
   status_booster: Tehostinlämmitin
   compressor_frequency: Kompressorin taajuus
+  compressor_capacity_limit: Kompressorin kapasiteettimääre
+  compressor_capacity_limit_active: Kompressorin kapasiteettimääre aktiivinen
+  compressor_capacity_limit_mismatch: Kompressorin kapasiteettimääre poikkeama
   status_compressor: Kompressori
   controller_version_text: Ohjaimen versio
   controller_firmware_text: Ohjaimen laiteohjelmisto
@@ -132,6 +135,7 @@ substitutions:
   fan_speed: Puhaltimen nopeus
   status_short_cycle_lockout: 'Lyhytsykli: Lukitus'
   minimum_compressor_on_time: 'Lyhytsykli: Vähimmäiskäyntiaika'
+  feed_step_limit_delta: 'Ennakoiva ohjaus: Askelraja'
   lockout_duration: 'Lyhytsykli: Lukitusaika (min)'
   lockout_strategy: 'Lyhytsykli: Lukitusstrategia'
   lockout_strategy_option_server_control: 'Palvelinohjaus'

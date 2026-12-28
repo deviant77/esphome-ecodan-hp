@@ -103,13 +103,6 @@ void EcodanDashboard::loop() {
     last_snapshot_time_ = now;
     update_snapshot_();
   }
-  // The FTC keeps a limit until it reboots, so an active one is refreshed like a keep-alive.
-  if (this->ecodan_ != nullptr && this->ecodan_->get_capacity_limit() < 100 &&
-      now - last_capacity_send_ >= 60000) {
-    last_capacity_send_ = now;
-    this->ecodan_->set_capacity_limit(this->ecodan_->get_capacity_limit());
-  }
-
   // A hand-closed contact from /vt-test is a continuous heat demand: release it
   // on timeout, and immediately when the thermostat takes the zone back.
   for (int z = 0; z < 2; z++) {
@@ -400,15 +393,11 @@ void EcodanDashboard::dispatch_set_(const std::string &key, const std::string &s
       if (reboot_button_ != nullptr) reboot_button_->press();
       return;
   }
-  // Compressor capacity limit: 0 = stop, 10..100 in 10 % steps; any other value floors to a step.
   if (key == "capacity_limit") {
-      if (ecodan_ == nullptr) return;
-      int pct = (int) fval;
-      if (pct <= 0) pct = 0;
-      else if (pct < 10) pct = 10;
-      else { if (pct > 100) pct = 100; pct = (pct / 10) * 10; }
-      ecodan_->set_capacity_limit((uint8_t) pct);
-      ESP_LOGI(TAG, "Compressor capacity limit set to %d %% from the dashboard", pct);
+      if (ecodan_ == nullptr || !std::isfinite(fval)) return;
+      const float pct = fval < 0.0f ? 0.0f : (fval > 100.0f ? 100.0f : fval);
+      ecodan_->set_capacity_limit(static_cast<uint8_t>(pct));
+      ESP_LOGI(TAG, "Compressor capacity limit set to %u %% from the dashboard", (unsigned) ecodan_->get_capacity_limit());
       return;
   }
 
@@ -514,6 +503,7 @@ void EcodanDashboard::dispatch_set_(const std::string &key, const std::string &s
   if (key == "temperature_feedback_z2")      { doNumber(num_temperature_feedback_z2_); return; }
   if (key == "solver_kwh_meter_feedback")        { doNumber(solver_kwh_meter_feedback_); return; }
   if (key == "minimum_compressor_on_time")   { doNumber(minimum_compressor_on_time_); return; }
+  if (key == "feed_step_limit_delta")        { doNumber(num_feed_step_limit_delta_); return; }
 
   if (key == "thermostat_hysteresis_z1")    { doNumber(num_hysteresis_z1_);    return; }
   if (key == "thermostat_hysteresis_z2")    { doNumber(num_hysteresis_z2_);    return; }
@@ -689,8 +679,7 @@ void EcodanDashboard::update_snapshot_() {
     current_snapshot_.z2_return_temp = st.z2_return_temperature();
     current_snapshot_.mixing_tank_temp = st.has_mixing_tank() ? st.MixingTankTemperature : NAN;
     current_snapshot_.capacity_limit_requested = ecodan_->get_capacity_limit();
-    const uint8_t cap_idx = st.CapacityLimitActiveIndex;
-    current_snapshot_.capacity_limit_active = cap_idx == 0 ? 100 : (cap_idx >= 10 ? 0 : cap_idx * 10);
+    current_snapshot_.capacity_limit_active = ecodan_->active_capacity_limit_known() ? ecodan_->get_active_capacity_limit() : 100;
     current_snapshot_.capacity_limit_override =
         current_snapshot_.capacity_limit_active != current_snapshot_.capacity_limit_requested;
   }
@@ -742,6 +731,7 @@ void EcodanDashboard::update_snapshot_() {
   get_n(num_hysteresis_z1_, current_snapshot_.num_hysteresis_z1);
   get_n(num_hysteresis_z2_, current_snapshot_.num_hysteresis_z2);
   get_n(minimum_compressor_on_time_, current_snapshot_.num_min_compressor_on_time);
+  get_n(num_feed_step_limit_delta_, current_snapshot_.num_feed_step_limit_delta);
 
   // cooling settings
   get_n(num_cooling_smart_start_z1_, current_snapshot_.num_cooling_smart_start_z1);
@@ -1016,6 +1006,8 @@ void EcodanDashboard::handle_state_(AsyncWebServerRequest *request) {
   p_lim("hysteresis_z2_lim",           snap.num_hysteresis_z2);
   p_n("min_compressor_on_time",        snap.num_min_compressor_on_time.val);
   p_lim("min_compressor_on_time_lim",  snap.num_min_compressor_on_time);
+  p_n("feed_step_limit_delta",         snap.num_feed_step_limit_delta.val);
+  p_lim("feed_step_limit_delta_lim",   snap.num_feed_step_limit_delta);
   if (!flush()) { httpd_resp_send_chunk(req, nullptr, 0); return; }
 
   p_n("z1_current_temp", snap.virt_z1.curr);  p_n("z1_setpoint", snap.virt_z1.tar);

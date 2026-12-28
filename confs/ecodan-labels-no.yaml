@@ -51,6 +51,9 @@ substitutions:
   boiler_return_temp: Kjele retur temperatur
   status_booster: Booster varme
   compressor_frequency: Kompressorfrekvens
+  compressor_capacity_limit: Kompressor kapasitetsgrense
+  compressor_capacity_limit_active: Kompressor kapasitetsgrense aktiv
+  compressor_capacity_limit_mismatch: Kompressor kapasitetsgrense avvik
   status_compressor: Kompressor
   controller_version_text: Kontroller versjon
   controller_firmware_text: Kontroller firmware
@@ -131,6 +134,7 @@ substitutions:
   fan_speed: Vifte hastighet
   status_short_cycle_lockout: 'Kort syklus: Låst'
   minimum_compressor_on_time: 'Kort syklus: Minimum driftstid'
+  feed_step_limit_delta: 'Prediktiv styring: Stegbegrensning'
   lockout_duration: 'Kort syklus: Lås varighet (min)'
   lockout_strategy: 'Kort syklus: Låsestrategi'
   lockout_strategy_option_server_control: 'Serverkontroll'
